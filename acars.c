@@ -263,7 +263,7 @@ void decodeAcars(channel_t *ch)
 
 	switch (ch->Acarsstate) {
 	case PREKEY:
-		if (ch->count >= 12 && 0xFF != r) {	// we have our first non-0xFF byte after a sequence - XXX REVISIT: expect at least 16: adjust count depending on how fast the MSK PLL locks
+		if (ch->count >= 10 && 0xFF != r) {	// we have our first non-0xFF byte after a sequence; threshold tuned in A/B sweep
 			uint8_t q = ~r;	// avoid type promotion in calling ffs(~r)
 			int l = ffs(q);		// find the first (LSb) 0 in r
 
@@ -292,7 +292,7 @@ void decodeAcars(channel_t *ch)
 		else {	// otherwise eat bytes until we get a sequence of more than 16 consecutive 0xFF or 0x00
 			switch (r) {
 			case 0x00:
-				if (--ch->count <= -10) {
+				if (--ch->count < -10) {
 					// we really are hearing 0xFF, only inverted
 					vprerr("#%d inverting polarity\n", ch->chn+1);
 					ch->MskS ^= 2;	// inverted polarity
