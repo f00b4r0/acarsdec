@@ -196,7 +196,7 @@ static void *blk_thread(void *arg)
 		blk->err = pn;
 
 		/* redo parity checking and removing */
-		bool pfail = 0;
+		unsigned int pfail = 0;
 		for (i = 0; i < blk->txtlen; i++) {	// vectorizable (in clang at least)
 			pfail |= !parity8(blk->txt.raw[i]);
 			blk->txt.raw[i] &= 0x7f;
