@@ -85,8 +85,9 @@ int initIqfile(char *optarg)
 			fprintf(stderr, ERRPFX "invalid sr value '%s'\n", sr);
 			return -1;
 		}
-		if (iqrate < 4*INTRATE) {
-			fprintf(stderr, ERRPFX "invalid sr value '%d'\n", iqrate);
+		unsigned int min_rate = min_samplerate(R.minFc, R.maxFc);
+		if (iqrate < min_rate) {
+			fprintf(stderr, ERRPFX "invalid sr value '%d' for the channel span and center frequency\n", iqrate);
 			return -1;
 		}
 	}
