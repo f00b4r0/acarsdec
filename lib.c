@@ -48,7 +48,13 @@
  */
 unsigned int min_samplerate(unsigned int minFc, unsigned int maxFc)
 {
-	return ((maxFc - minFc) + 4 * INTRATE);
+	unsigned int offset = 0;
+
+	// if we have a user-provided Fc, we need to account for its offset if any
+	if (R.Fc)
+		offset = abs((int)(R.Fc - ((maxFc + minFc) / 2U)));
+
+	return ((maxFc - minFc) + offset + 4U * INTRATE);
 }
 
 /**
@@ -78,7 +84,7 @@ unsigned int find_centerfreq_rate(unsigned int minFc, unsigned int maxFc, unsign
 	if (R.Fc)
 		return R.Fc;
 
-	return (maxFc + minFc) / 2;
+	return (maxFc + minFc) / 2U;
 }
 
 unsigned int find_centerfreq(unsigned int minFc, unsigned int maxFc, unsigned int multiplier)
