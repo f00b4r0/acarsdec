@@ -102,12 +102,15 @@ typedef struct {
 
 typedef struct {
 	msgblk_t *blk;
-	float complex *restrict oscillator;	// scaled oversampled INTRATE oscillator
 	float *restrict dm_buffer;		// INTRATE-sampled signal magnitude buffer
 	float complex *restrict inb;		// oversampled bit circular buffer
-	float complex mix_phase;		// arbitrary-rate SDR NCO state
+	float complex mix_phase;		// arbitrary-rate SDR NCO state (global phase, renormalized periodically)
 	float complex mix_step;			// arbitrary-rate SDR NCO increment
 	float mix_scale;			// arbitrary-rate SDR NCO scale factor (for renormalization)
+	float complex *restrict oscillator;	// integer path: scaled per-interval local INTRATE oscillator
+	float complex interval_corr;		// integer path: phase correction for the older history segment
+	float complex *restrict filter_history;	// per-channel filter history ring buffer (shared-coefficient fine filter)
+	unsigned int filter_hist_idx;		// filter history write index
 	float MskPhi;				// MSK oscillator phase
 	float MskDphi;				// MSK oscillator phase offset
 	float MskDf;				// MSK oscillator phase offset integral
