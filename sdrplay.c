@@ -166,7 +166,7 @@ int initSdrplay(char *optarg)
 	rx_channel_params->tunerParams.ifType = sdrplay_api_IF_Zero;
 	rx_channel_params->tunerParams.rfFreq.rfHz = Fc;
 
-	uint32_t bw = ((R.maxFc - R.minFc) + 2 * INTRATE) / 1000U;
+	uint32_t bw = (min_samplerate(R.minFc, R.maxFc) - 2 * INTRATE) / 1000U;
 	sdrplay_api_Bw_MHzT bwt = sdrplay_api_BW_Undefined;
 	if (bw <= 200U) bwt = sdrplay_api_BW_0_200;
 	else if (bw <= 300U) bwt = sdrplay_api_BW_0_300;

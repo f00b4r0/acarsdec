@@ -149,7 +149,7 @@ int initSoapy(char *optarg)
 		return r;
 	}
 
-	double bw = (R.maxFc - R.minFc) + 2 * INTRATE;
+	double bw = min_samplerate(R.minFc, R.maxFc) - 2 * INTRATE;
 	r = SoapySDRDevice_setBandwidth(dev, SOAPY_SDR_RX, 0, bw);
 	if (r)
 		fprintf(stderr, WARNPFX "Failed to set bandwidth: %s\n", SoapySDRDevice_lastError());	// ignore error

@@ -206,7 +206,7 @@ int initRtl(char *optarg)
 		return 1;
 	}
 
-	uint32_t bw = (R.maxFc - R.minFc) + 2 * INTRATE;
+	uint32_t bw = min_samplerate(R.minFc, R.maxFc) - 2 * INTRATE;
 	fprintf(stderr, "Setting bandwidth to: %.2f kHz\n", bw / 1e3);
 	r = rtlsdr_set_tuner_bandwidth(dev, bw);
 	if (r) {
