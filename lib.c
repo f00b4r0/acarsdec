@@ -54,7 +54,7 @@ unsigned int min_samplerate(unsigned int minFc, unsigned int maxFc)
 	if (R.Fc)
 		offset = abs((int)(R.Fc - ((maxFc + minFc) / 2U)));
 
-	return ((maxFc - minFc) + offset + 4U * INTRATE);
+	return ((maxFc - minFc) + 2 * offset + 4U * INTRATE);
 }
 
 /**
