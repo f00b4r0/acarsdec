@@ -336,32 +336,80 @@ static void coarse_filter_reset(void)
 }
 
 /**
- * Choose the shortest coarse filter length for the given full-rate input and passband edge.
- * @param fs full input rate (Hz)
- * @param reduced_nyq reduced-rate Nyquist (Hz) the stopband attenuation test frequency
- * @param fc passband edge (Hz)
- * @return filter length (entries of the coarse history buffer)
+ * Measure the maximum magnitude response of a symmetric FIR filter over its stopband.
+ * The frequency grid uses 16 points per tap, which provides good resolution of the Kaiser-window sidelobes.
+ *
+ * @param h filter coefficients
+ * @param n number of taps
+ * @param fs input sample rate (Hz)
+ * @param fstop beginning of stopband (Hz)
+ * @return maximum stopband magnitude (linear)
  */
-static unsigned int coarse_filter_length(double fs, double reduced_nyq, double fc)
+static double coarse_filter_max_stopband(const float *h, const unsigned int n,
+					 const double fs, const double fstop)
 {
-	const unsigned int candidates[] = {128, 192, 256, 384, 512, 640, 768, 1024};
-	const float target_att = -60.0F;
-	float hbuf[ACARSDEC_COARSE_MAX_LEN];
+	const double nyquist = fs / 2.0;
+	const unsigned int steps = 16U * n;
+	const double center = (n - 1) / 2.0;
+	double max_response = 0.0;
 	unsigned int i, j;
+
+	for (i = 0; i <= steps; i++) {
+		const double f = fstop + (nyquist - fstop) * (double)i / (double)steps;
+		double response = 0.0;
+
+		/*
+		 * The filter coefficients are real and symmetric: the linear-phase component does not affect
+		 * the magnitude response, so the cosine sum is sufficient.
+		 * Remove the linear-phase component by evaluating the real, zero-phase frequency response.
+		 */
+		for (j = 0; j < n; j++) {
+			const double t = (double)j - center;
+			response += (double)h[j] * cos(2.0 * M_PI * f * t / fs);
+		}
+
+		response = fabs(response);
+		if (response > max_response)
+			max_response = response;
+	}
+
+	return max_response;
+}
+
+/**
+ * Choose the shortest coarse filter satisfying the stopband attenuation requirement.
+ *
+ * @param fs full input rate (Hz)
+ * @param fc ideal sinc cutoff (Hz) (approx -6dB passband edge)
+ * @param fstop beginning of stopband (Hz) attenuation test
+ * @return 0 on failure, filter length if a suitable candidate is found
+ */
+static unsigned int coarse_filter_length(const double fs, const double fc, const double fstop)
+{
+	const unsigned int candidates[] = {128, 192, 256, 384, 512, 640, 768, ACARSDEC_COARSE_MAX_LEN};
+	const double target_att = 1e-3; /* -60 dB */
+	float hbuf[ACARSDEC_COARSE_MAX_LEN];
+	unsigned int i;
+
+	vprerr("coarse filter parameters: fs=%.fHz, fcut=%.fHz, fstop=%.fHz\n", fs, fc, fstop);
+	if (fc <= 0.0 || fstop <= fc || fstop >= fs / 2.0)
+		return 0;
 
 	for (i = 0; i < ARRAY_SIZE(candidates); i++) {
 		const unsigned int n = candidates[i];
-		float complex acc = 0.0F;
+		double max_att;
 
 		kaiser_filter_design(hbuf, n, fc, fs, ACARSDEC_COARSE_BETA);
-		for (j = 0; j < n; j++)
-			acc += hbuf[j] * cexpf(2.0F * M_PI * reduced_nyq * (float)j / fs * I);
+		max_att = coarse_filter_max_stopband(hbuf, n, fs, fstop);
 
-		if (20.0F * log10f(cabsf(acc)) <= target_att)
+		vprerr("coarse filter candidate: %u taps, stopband peak %.2f dB\n",
+		       n, 20.0 * log10(max_att > 0.0 ? max_att : 1e-30));
+
+		if (max_att <= target_att)
 			return n;
 	}
 
-	return ACARSDEC_COARSE_MAX_LEN;
+	return 0;
 }
 
 /**
@@ -579,7 +627,12 @@ static int channels_init_sdr_coarse(const unsigned int Fc, const unsigned int in
 	 Nyquist (passband edge at no more than 0.7 x fs'/2) so it passes the
 	 ACARS span and rejects everything that would alias after the decimation.
 	 The length is chosen adaptively. */
-	const unsigned int coarse_len = coarse_filter_length(fs, reduced / 2.0, fedge);
+	const unsigned int coarse_len = coarse_filter_length(fs, fedge, reduced / 2.0);
+	if (!coarse_len) {
+		fprintf(stderr, "ERROR: coarse filter cannot achieve target stopband attenuation "
+				"(fs=%.0f Hz, fc=%.0f Hz, stopband=%.0f Hz)\n", fs, fedge, reduced/2.0);
+		return 1;
+	}
 	kaiser_filter_design(COARSE_HD, coarse_len, fedge, fs, ACARSDEC_COARSE_BETA);
 
 	FIRst.coarse_len = coarse_len;
