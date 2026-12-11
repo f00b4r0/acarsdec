@@ -109,6 +109,7 @@
  * rate at init and is shared across all channels.
  */
 #define ACARSDEC_COARSE_BETA 5.653f		///< coarse filter Kaiser beta (~60dB)
+#define ACARSDEC_COARSE_ATT_DB 60.0		///< coarse filter attenuation (dB)
 #define ACARSDEC_COARSE_MAX_LEN 1024U		///< tap-count cap for the coarse (pre-decimation) path.
 #define ACARSDEC_REDUCED_BUF_LEN 4096U		///< decimated output buffer length
 
@@ -390,39 +391,74 @@ static double coarse_filter_max_stopband(const float *h, const unsigned int n,
 }
 
 /**
- * Choose the shortest coarse filter satisfying the stopband attenuation requirement.
+ * Search for the minimum number of taps for a Kaiser-windowed low-pass FIR.
  *
  * @param fs full input rate (Hz)
  * @param fc ideal sinc cutoff (Hz) (approx -6dB passband edge)
  * @param fstop beginning of stopband (Hz) attenuation test
- * @return 0 on failure, filter length if a suitable candidate is found
+ * @return number of taps, or 0 if the required length exceeds the limit
  */
-static unsigned int coarse_filter_length(const double fs, const double fc, const double fstop)
+static unsigned int coarse_filter_length(const double fs,
+					 const double fc,
+					 const double fstop)
 {
-	const unsigned int candidates[] = {128, 192, 256, 384, 512, 640, 768, ACARSDEC_COARSE_MAX_LEN};
-	const double target_att = 1e-3; /* -60 dB */
+	const double target_att = pow(10, -ACARSDEC_COARSE_ATT_DB/20.0);
 	float hbuf[ACARSDEC_COARSE_MAX_LEN];
-	unsigned int i;
+	double dw, order, max_att = 0.0;
+	unsigned int high, low = 1U, step = 1U;
 
 	vprerr("coarse filter parameters: fs=%.fHz, fcut=%.fHz, fstop=%.fHz\n", fs, fc, fstop);
 	if (fc <= 0.0 || fstop <= fc || fstop >= fs / 2.0)
 		return 0;
 
-	for (i = 0; i < ARRAY_SIZE(candidates); i++) {
-		const unsigned int n = candidates[i];
-		double max_att;
+	/*
+	 * 1. Start with the standard Kaiser length approximation:
+	 * N = (A - 8) / (2.285 * delta_omega)
+	 * The number of coefficients is N + 1
+	 */
+	dw = 2.0 * M_PI * (fstop - fc) / fs;
+	order = (ACARSDEC_COARSE_ATT_DB - 8.0) / (2.285 * dw);
+	high = (unsigned int)ceil(order) + 1U;
+	// clamp
+	if (high > ACARSDEC_COARSE_MAX_LEN)
+		high = ACARSDEC_COARSE_MAX_LEN;
 
-		kaiser_filter_design(hbuf, n, fc, fs, ACARSDEC_COARSE_BETA);
-		max_att = coarse_filter_max_stopband(hbuf, n, fs, fstop);
+	/* 2. Downward exponential search to find a tight lower bound near the ceiling */
+	while (high > 1U) {
+		unsigned int test_n = (high > step) ? (high - step) : 1U;
 
-		vprerr("coarse filter candidate: %u taps, stopband peak %.2f dB\n",
-		       n, 20.0 * log10(max_att > 0.0 ? max_att : 1e-30));
+		kaiser_filter_design(hbuf, test_n, fc, fs, ACARSDEC_COARSE_BETA);
+		max_att = coarse_filter_max_stopband(hbuf, test_n, fs, fstop);
+		vprerr("e coarse filter candidate: %u taps, stopband peak %.2f dB\n",
+		       test_n, 20.0 * log10(max_att > 0.0 ? max_att : 1e-30));
 
-		if (max_att <= target_att)
-			return n;
+		if (max_att <= target_att) {	// Still meets spec; tighten upper bound
+			high = test_n;
+			step *= 2U;
+		}
+		else { 				// Spec failed; we now have a tight [low, high] window
+			low = test_n + 1U;
+			break;
+		}
 	}
 
-	return 0;
+	/* 3. Binary search within the localized [low, high] window */
+	while (low < high) {
+		unsigned int mid = low + (high - low) / 2U;
+
+		kaiser_filter_design(hbuf, mid, fc, fs, ACARSDEC_COARSE_BETA);
+		max_att = coarse_filter_max_stopband(hbuf, mid, fs, fstop);
+		vprerr("b coarse filter candidate: %u taps, stopband peak %.2f dB\n",
+		       mid, 20.0 * log10(max_att > 0.0 ? max_att : 1e-30));
+
+		if (max_att <= target_att)	// Still meets spec; try fewer taps
+			high = mid;
+		else				// Spec failed; need more taps
+			low = mid + 1U;
+	}
+
+	// if we're still clamped, we most likely haven't found a working filter
+	return (high < ACARSDEC_COARSE_MAX_LEN) ? high : 0;
 }
 
 /**
