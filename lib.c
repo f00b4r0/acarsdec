@@ -55,10 +55,23 @@
 
 /**
  * ACARSDEC_FINE_BETA (5.65f) — Kaiser beta. Per the classic Kaiser rule of
- * thumb (beta = 0.1102 * (A - 8.7) for A > 50 dB), 5.65 corresponds to ~60 dB
+ * thumb (beta = 0.1102 * (A - 8.7) for A > 50 dB), 5.653 corresponds to ~60 dB
  * window attenuation.
+```
+ *static double kaiser_beta(const double attenuation_db)
+ {
+     if (attenuation_db > 50.0)
+	 return 0.1102 * (attenuation_db - 8.7);
+
+     if (attenuation_db >= 21.0)
+	 return 0.5842 * pow(attenuation_db - 21.0, 0.4)
+		+ 0.07886 * (attenuation_db - 21.0);
+
+     return 0.0;
+ }
+```
  */
-#define ACARSDEC_FINE_BETA 5.65f
+#define ACARSDEC_FINE_BETA 5.653f
 
 /**
  * ACARSDEC_FINE_MAX_LEN (512) — tap-count cap for the direct (full-rate) path.
@@ -95,7 +108,7 @@
  * runs with a modest tap count. The coarse filter is computed once per input
  * rate at init and is shared across all channels.
  */
-#define ACARSDEC_COARSE_BETA 5.65f		///< coarse filter Kaiser beta (~60dB)
+#define ACARSDEC_COARSE_BETA 5.653f		///< coarse filter Kaiser beta (~60dB)
 #define ACARSDEC_COARSE_MAX_LEN 1024U		///< tap-count cap for the coarse (pre-decimation) path.
 #define ACARSDEC_REDUCED_BUF_LEN 4096U		///< decimated output buffer length
 
