@@ -376,10 +376,20 @@ static double coarse_filter_max_stopband(const float *h, const unsigned int n,
 		 * The filter coefficients are real and symmetric: the linear-phase component does not affect
 		 * the magnitude response, so the cosine sum is sufficient.
 		 * Remove the linear-phase component by evaluating the real, zero-phase frequency response.
+		 * Speed up computation by replacing the cos() with a recursive oscillator:
+		 * the cos() transcendental function is then replaced by basic complex multiplies.
 		 */
+
+		// Precompute the phasor step for this frequency
+		const double omega = 2.0 * M_PI * f / fs;
+		double complex W_step = cexp(I * omega);
+		// Start phase at the first tap (t = -center)
+		double complex W = cexp(I * omega * (-center));
+
 		for (j = 0; j < n; j++) {
-			const double t = (double)j - center;
-			response += (double)h[j] * cos(2.0 * M_PI * f * t / fs);
+			response += (double)h[j] * creal(W); // creal(W) is cos(phase)
+			W *= W_step; // Rotate phasor (4 mults, 2 adds instead of cos())
+			// short enough run that we don't bother with renormalization
 		}
 
 		response = fabs(response);
