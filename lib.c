@@ -425,7 +425,7 @@ unsigned int find_centerfreq(unsigned int minFc, unsigned int maxFc, unsigned in
 static int channels_init_sdr_ddc(unsigned int *Fc, unsigned int *input_rate, const float scale)
 {
 	const double fs = *input_rate;
-	double span, span_center, fc, fs_req, reduced = 0.0;
+	double span, span_center, fedge, fs_req, reduced = 0.0;
 	unsigned int Df = 0, rmult = 0;
 
 	span = (double)(R.maxFc - R.minFc);
@@ -435,10 +435,9 @@ static int channels_init_sdr_ddc(unsigned int *Fc, unsigned int *input_rate, con
 	 is chosen so that the passband edge sits at no more than 0.7 of the
 	 reduced Nyquist (equal only when the minimum feasible rate is itself
 	 the chosen one), giving the coarse filter a generous transition band
-	 regardless of the Fc offset. Reduced rate depends only on the span,
-	 not on Fc. */
-	fc = span / 2.0 + 4.0 * (double)INTRATE;
-	fs_req = 2.0 * fc / 0.7;
+	 regardless of the Fc offset. Reduced rate depends only on the span, not on Fc. */
+	fedge = span / 2.0 + 4.0 * (double)INTRATE;	// passband = span + 8*INTRATE
+	fs_req = 2.0 * fedge / 0.7;
 
 	/* Prefer a reduced rate that is an exact multiple of INTRATE (rmult *
 	 INTRATE): scan rmult from the minimum satisfying the passband constraint
@@ -486,8 +485,8 @@ static int channels_init_sdr_ddc(unsigned int *Fc, unsigned int *input_rate, con
 	 Nyquist (passband edge at no more than 0.7 x fs'/2) so it passes the
 	 ACARS span and rejects everything that would alias after the decimation.
 	 The length is chosen adaptively. */
-	const unsigned int coarse_len = coarse_filter_length(fs, reduced / 2.0, fc);
-	kaiser_filter_design(COARSE_HD, coarse_len, fc, fs, ACARSDEC_COARSE_BETA);
+	const unsigned int coarse_len = coarse_filter_length(fs, reduced / 2.0, fedge);
+	kaiser_filter_design(COARSE_HD, coarse_len, fedge, fs, ACARSDEC_COARSE_BETA);
 
 	FIRst.coarse_len = coarse_len;
 	FIRst.coarse_Df = Df;
@@ -498,7 +497,7 @@ static int channels_init_sdr_ddc(unsigned int *Fc, unsigned int *input_rate, con
 	memset(COARSE_HIST, 0, sizeof(COARSE_HIST));
 
 	vprerr("DDC enabled: %.3f MS/s => %.3f MS/s | %.1f kHz -> %.1f kHz (%u taps, decimation=%u, edge fc=%.0f Hz, span=%.0f kHz, mult=%d)\n",
-	       fs / 1e6, reduced / 1e6, input_center / 1e3, span_center / 1e3, coarse_len, Df, fc, span / 1e3, rmult);
+	       fs / 1e6, reduced / 1e6, input_center / 1e3, span_center / 1e3, coarse_len, Df, fedge, span / 1e3, rmult);
 
 	*Fc = (unsigned int)span_center;
 	*input_rate = (unsigned int)reduced;
