@@ -29,7 +29,7 @@
 
 
 static FILE *iqfp;
-static enum iqfile_format { IQ_U8, IQ_S16 } iqfmt;
+static enum iqfile_format { IQ_U8, IQ_S16, IQ_F32 } iqfmt;
 static unsigned int iqrate;
 
 static void usage(void)
@@ -38,7 +38,7 @@ static void usage(void)
 		"iqfile input accepts as parameters the following coma-separated elements (in any order):\n"
 		" - the 'file=' followed by a filename (mandatory),\n"
 		" - the 'sr=' argument specifying the source samplerate which must be at least %d Sps (mandatory),\n"
-		" - and the optional 'format=' argument, which is one of 'U8' (default), 'S16'.\n"
+		" - and the optional 'format=' argument, which is one of 'U8' (default), 'S16' or 'F32'.\n"
 		"The center and target frequencies must also be provided on the command line.\n"
 		"Best performance is obtained when using a sample rate which is a multiple of %d Sps.\n"
 		"examples:\n"
@@ -101,6 +101,10 @@ int initIqfile(char *optarg)
 			iqfmt = IQ_S16;
 			scale = 32768.0F;
 		}
+		else if (!strcmp("F32", format)) {
+			iqfmt = IQ_F32;
+			scale = 1.0F;
+		}
 		else {
 			fprintf(stderr, ERRPFX "invalid format value '%s'\n", format);
 			return -1;
@@ -138,6 +142,9 @@ static void process_samples(const void *buf, size_t nread)
 		fprintf(stderr, ERRPFX "incomplete read\n");
 		return;
 	}
+
+	if (IQ_F32 == iqfmt)
+		return channels_mix_phasors_resample((float complex *)buf, nread/2, iqrate);
 
 	while (nread) {
 		unsigned int ind, lim = unlikely(nread / 2 < mult) ? nread / 2 : mult;
@@ -178,6 +185,9 @@ int runIqfileSample(void)
 			break;
 		case IQ_S16:
 			ssize = sizeof(int16_t);
+			break;
+		case IQ_F32:
+			ssize = sizeof(float);
 			break;
 		default:
 			return -1;
