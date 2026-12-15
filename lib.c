@@ -734,10 +734,9 @@ int channels_init_sdr_resample(unsigned int Fc, unsigned int input_rate, float s
 
 /**
  * Compute the magnitude of the oversampled signal and update the channel buffer.
- * @param D an R.nbch-wide array of oversampled I/Q pairs (zeroed upon return)
- * @note zeroes input
+ * @param D an R.nbch-wide array of oversampled I/Q pairs
  */
-static void channels_push_and_demod_sample(float complex *restrict D)
+static void channels_push_and_demod_sample(const float complex *restrict D)
 {
 	static unsigned int counter = 0;
 	const unsigned int nbch = R.nbch;
@@ -745,10 +744,8 @@ static void channels_push_and_demod_sample(float complex *restrict D)
 
 	// each dm_buffer sample is made of a the magnitude of a rateMult-oversampled I/Q pair.
 	// dm-buffer is rateMult-downsampled
-	for (n = 0; n < nbch; n++) {
+	for (n = 0; n < nbch; n++)
 		R.channels[n].dm_buffer[counter] = cabsf(D[n]);
-		D[n] = 0;
-	}
 
 	if (++counter >= DMBUFSZ) {
 		for (n = 0; n < nbch; n++)
@@ -798,7 +795,7 @@ static void mix_phasors_direct(const float complex *restrict phasors, unsigned i
 		return;
 
 	if (unlikely(!D)) {
-		D = calloc(nbch, sizeof(*D));
+		D = malloc(nbch * sizeof(*D));
 		if (!D)
 			err(EX_OSERR, NULL);
 	}
@@ -905,7 +902,7 @@ static void mix_phasors_arbitrary(const float complex *restrict phasors, unsigne
 
 	if (unlikely(!D)) {
 		// Allocate one accumlator per channel
-		D = calloc(nbch, sizeof(*D));
+		D = malloc(nbch * sizeof(*D));
 		if (!D)
 			err(EX_OSERR, NULL);
 	}
