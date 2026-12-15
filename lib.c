@@ -25,6 +25,7 @@
 #include <complex.h>
 #include <sysexits.h>
 #include <err.h>
+#include <stdalign.h>
 
 #include "acarsdec.h"
 #include "lib.h"
@@ -32,6 +33,7 @@
 #if defined(DEBUG) && defined(WITH_SNDFILE)
  #include "soundfile.h"
 #endif
+
 
 /**
  * Interval defines how often the remixer renormalizes the channel state.
@@ -200,17 +202,17 @@ static unsigned int fine_filter_length(const double fs)
  * ACARSDEC_FINE_MAX_LEN caps the filter length; callers must not request
  * more taps than this.
  */
-static float FINE_HD[ACARSDEC_FINE_MAX_LEN];
+alignas(64) static float FINE_HD[ACARSDEC_FINE_MAX_LEN];
 
 /**
  * Shared coarse-filter coefficients. Computed once at init.
  * ACARSDEC_COARSE_MAX_LEN caps the filter length; callers must not request
  * more taps than this.
  */
-static float COARSE_HD[ACARSDEC_COARSE_MAX_LEN];
+alignas(64) static float COARSE_HD[ACARSDEC_COARSE_MAX_LEN];
 
 /** Shared coarse-filter history ring buffer. zeroed at reset, filter ramps up from no history */
-static float complex COARSE_HIST[2 * ACARSDEC_COARSE_MAX_LEN];
+alignas(64) static float complex COARSE_HIST[2 * ACARSDEC_COARSE_MAX_LEN];
 
 static struct {
 	unsigned int fine_len;		///< Fine filter length (n-taps)
@@ -230,7 +232,7 @@ static struct {
 	unsigned int ddc_count;		///< decimator sample counter (free rolling)
 	float complex ddc_step;		///< ddc rotation step
 	float complex ddc_rot;		///< ddc rotation phase accumulator
-} FIRst;
+} FIRst __attribute__((aligned(64)));
 
 /**
  * Build the shared fine filter for a given filter length.
@@ -646,7 +648,8 @@ static int channels_init_sdr_generic(unsigned int Fc, unsigned int input_rate, f
 		unsigned int firhlen = mult ? FIRst.fine_len : 2 * FIRst.fine_len;
 
 		ch->dm_buffer = malloc(DMBUFSZ * sizeof(*ch->dm_buffer));
-		ch->filter_history = calloc(firhlen, sizeof(*ch->filter_history));
+		ch->filter_history = aligned_alloc(64, align64_size(firhlen * sizeof(*ch->filter_history)));
+		memset(ch->filter_history, 0, align64_size(firhlen * sizeof(*ch->filter_history)));
 		if (ch->dm_buffer == NULL || ch->filter_history == NULL) {
 			perror(NULL);
 			return 1;
@@ -662,7 +665,7 @@ static int channels_init_sdr_generic(unsigned int Fc, unsigned int input_rate, f
 			// enable integer multiple SR path
 			unsigned int ind;
 
-			ch->oscillator = malloc(mult * sizeof(*ch->oscillator));
+			ch->oscillator = aligned_alloc(64, align64_size(mult * sizeof(*ch->oscillator)));
 			if (ch->oscillator == NULL) {
 				perror(NULL);
 				return 1;
@@ -804,13 +807,13 @@ static void mix_phasors_direct(const float complex *restrict phasors, unsigned i
 
 	// then use vectorizable loops for the remainder of the buffer
 	while (len) {
-		unsigned int lim = unlikely(len < multiplier) ? len : multiplier;
+		const unsigned int lim = unlikely(len < multiplier) ? len : multiplier;
 		unsigned int k2;
 
 		for (n = 0; n < nbch; n++) {
 			channel_t *ch = &R.channels[n];
-			float complex *restrict hist = ch->filter_history;
-			const float complex *restrict osc = ch->oscillator;
+			float complex *restrict hist = ASSUME_ALIGNED64(ch->filter_history);
+			const float complex *restrict osc = ASSUME_ALIGNED64(ch->oscillator);
 			unsigned int pos = ch->filter_hist_idx;
 
 			/* pos is 0 or multiplier, and lim <= multiplier, so pos + lim <= N always holds */
@@ -885,13 +888,13 @@ static void mix_phasors_arbitrary(const float complex *restrict phasors, unsigne
 
 	for (i = 0; i < len; i++) {
 		// Process one i/q sample at the device sample rate.
-		float complex sample = phasors[i];
+		const float complex sample = phasors[i];
 
 		for (n = 0; n < nbch; n++) {
 			channel_t *ch = &R.channels[n];
 			float phase_mag;
 			const float complex rotated = sample * ch->mix_phase;
-			float complex *restrict hist = ch->filter_history;
+			float complex *restrict hist = ASSUME_ALIGNED64(ch->filter_history);
 			const unsigned int idx = ch->filter_hist_idx;
 
 			// Shift this channel from its RF offset down to baseband and store
