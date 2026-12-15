@@ -286,7 +286,7 @@ static float complex fine_filter_output(const float complex *restrict const hist
  * restores phase continuity and the true filter response. Without it the narrowband target signal cancels across
  * interval boundaries in the FIR sum.
  *
- * @param hist mirrored history buffer (capacity == 2 * FIRst.fine_len)
+ * @param hist history buffer (capacity FIRst.fine_len)
  * @param hist_idx next write index in [0, FIRst.fine_len - 1]
  * @param corr complex correction factor for the older segment
  * @return the complex filtered output sample
@@ -295,17 +295,17 @@ static float complex fine_filter_output_int(const float complex *restrict const 
 {
 	const unsigned int N = FIRst.fine_len;
 	const unsigned int half = N / 2U;
-	const float complex *restrict win = &hist[hist_idx];
-	float complex S_cur = 0.0F, S_old = 0.0F;
+	/* hist_idx is ALWAYS 0 or half because N == 2 * multiplier and emission
+	 * only occurs at exact multiplier boundaries. */
+	const float complex *restrict p_old = (hist_idx == 0U) ? &hist[0]    : &hist[half];
+	const float complex *restrict p_cur = (hist_idx == 0U) ? &hist[half] : &hist[0];
+	float complex S_old = 0.0F, S_cur = 0.0F;
 	unsigned int si;
 
-	/* Older half: win[0 .. half - 1] (pairs with symmetric taps FINE_HD[0 .. half - 1]) */
-	for (si = 0; si < half; si++)
-		S_old += FINE_HD[si] * win[si];
-
-	/* Current half: win[half .. N - 1] (pairs with symmetric taps FINE_HD[half .. N - 1]) */
-	for (si = 0; si < half; si++)
-		S_cur += FINE_HD[half + si] * win[half + si];
+	for (si = 0; si < half; si++) {
+		S_old += FINE_HD[si]        * p_old[si];
+		S_cur += FINE_HD[half + si] * p_cur[si];
+	}
 
 	return S_cur + corr * S_old;
 }
@@ -642,9 +642,11 @@ static int channels_init_sdr_generic(unsigned int Fc, unsigned int input_rate, f
 
 	for (n = 0; n < R.nbch; n++) {
 		channel_t *ch = &R.channels[n];
+		// FIR history len: mirrored buf for arbitrary rate, zero-mirror for multiplier
+		unsigned int firhlen = mult ? FIRst.fine_len : 2 * FIRst.fine_len;
 
 		ch->dm_buffer = malloc(DMBUFSZ * sizeof(*ch->dm_buffer));
-		ch->filter_history = calloc(2 * FIRst.fine_len, sizeof(*ch->filter_history));
+		ch->filter_history = calloc(firhlen, sizeof(*ch->filter_history));
 		if (ch->dm_buffer == NULL || ch->filter_history == NULL) {
 			perror(NULL);
 			return 1;
@@ -781,14 +783,8 @@ static void mix_phasors_direct(const float complex *restrict phasors, unsigned i
 		for (k = 0; ind < multiplier && k < len; k++, ind++) {
 			for (n = 0; n < nbch; n++) {
 				channel_t *ch = &R.channels[n];
-				const float complex rotated = phasors[k] * ch->oscillator[ind];
-				float complex *restrict hist = ch->filter_history;
-				const unsigned int idx = ch->filter_hist_idx;
-
-				hist[idx]     = rotated;
-				hist[idx + N] = rotated;
-
-				if (++ch->filter_hist_idx >= N)
+				ch->filter_history[ch->filter_hist_idx++] = phasors[k] * ch->oscillator[ind];
+				if (ch->filter_hist_idx >= N)
 					ch->filter_hist_idx = 0;
 			}
 		}
@@ -817,21 +813,18 @@ static void mix_phasors_direct(const float complex *restrict phasors, unsigned i
 			const float complex *restrict osc = ch->oscillator;
 			unsigned int pos = ch->filter_hist_idx;
 
-			/* Single contiguous vectorized write into both mirrored halves (pos + lim < 2*N always) */
-			for (k2 = 0; k2 < lim; k2++) {
-				const float complex rotated = phasors[k2] * osc[k2];
-				hist[pos + k2]     = rotated;
-				hist[pos + N + k2] = rotated;
-			}
+			/* pos is 0 or multiplier, and lim <= multiplier, so pos + lim <= N always holds */
+			for (k2 = 0; k2 < lim; k2++)
+				hist[pos + k2] = phasors[k2] * osc[k2];
 
 			pos += lim;
 			if (pos >= N)
-				pos -= N;
+				pos = 0;
 			ch->filter_hist_idx = pos;
 		}
 
 		/*
-		 NB. unused optim case: because N = 2 * multiplier and mix_phasors_direct always aligns to multiplier
+		 NB because N = 2 * multiplier and mix_phasors_direct always aligns to multiplier
 		 boundaries (ind starts at 0, advances by multiplier), ch->filter_hist_idx can only ever be 0 or
 		 multiplier (N / 2) when fine_filter_output_int() is called.
 		 • If hist_idx == 0: win is &hist[0], so S_old uses hist[0 .. half - 1] and S_cur uses hist[half .. N - 1].
