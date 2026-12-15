@@ -210,7 +210,7 @@ static float FINE_HD[ACARSDEC_FINE_MAX_LEN];
 static float COARSE_HD[ACARSDEC_COARSE_MAX_LEN];
 
 /** Shared coarse-filter history ring buffer. zeroed at reset, filter ramps up from no history */
-static float complex COARSE_HIST[ACARSDEC_COARSE_MAX_LEN];
+static float complex COARSE_HIST[2 * ACARSDEC_COARSE_MAX_LEN];
 
 static struct {
 	unsigned int fine_len;		///< Fine filter length (n-taps)
@@ -254,30 +254,24 @@ static void fine_filter_init(const unsigned int len, const double fs)
 }
 
 /**
- * Compute one fine filter output sample from a history ring buffer.
+ * Compute one fine filter output sample from a mirrored history ring buffer.
  * NCO version.
  *
- * @param hist history buffer (capacity >= FIRst.fine_len)
- * @param hist_idx write index
+ * @param hist mirrored history buffer (capacity == 2 * FIRst.fine_len)
+ * @param hist_idx next write index in [0, FIRst.fine_len - 1]
  * @return the complex filtered output sample
  */
-static float complex fine_filter_output(float complex *restrict const hist, const unsigned int hist_idx)
+static float complex fine_filter_output(const float complex *restrict const hist, const unsigned int hist_idx)
 {
 	const unsigned int len = FIRst.fine_len;
-	unsigned int si, pos = hist_idx;
+	const unsigned int half_len = len / 2U;
+	const float complex *restrict win = &hist[hist_idx];
 	float complex acc = 0.0f;
+	unsigned int si;
 
-	if (pos == 0)
-		pos = len;
-	pos--;
-
-	/* segment 1: j = 0..pos (most recent sample backwards, no wrap) */
-	for (si = 0; si <= pos; si++)			// vectorizable
-		acc += FINE_HD[si] * hist[pos - si];
-
-	/* segment 2: j = pos+1..len-1 (oldest samples, wrapping) */
-	for (; si < len; si++)		// vectorizable
-		acc += FINE_HD[si] * hist[len + pos - si];
+	/* Single contiguous loop with symmetric folding (requires len to be even) */
+	for (si = 0; si < half_len; si++)
+		acc += FINE_HD[si] * (win[si] + win[len - 1U - si]);
 
 	return acc;
 }
@@ -292,44 +286,26 @@ static float complex fine_filter_output(float complex *restrict const hist, cons
  * restores phase continuity and the true filter response. Without it the narrowband target signal cancels across
  * interval boundaries in the FIR sum.
  *
- * @param hist history ring buffer (capacity >= N)
- * @param hist_idx write index
+ * @param hist mirrored history buffer (capacity == 2 * FIRst.fine_len)
+ * @param hist_idx next write index in [0, FIRst.fine_len - 1]
  * @param corr complex correction factor for the older segment
  * @return the complex filtered output sample
  */
-static float complex fine_filter_output_int(float complex *restrict const hist, const unsigned int hist_idx, const float complex corr)
+static float complex fine_filter_output_int(const float complex *restrict const hist, const unsigned int hist_idx, const float complex corr)
 {
 	const unsigned int N = FIRst.fine_len;
 	const unsigned int half = N / 2U;
-	unsigned int si, sh, pos = hist_idx;
+	const float complex *restrict win = &hist[hist_idx];
 	float complex S_cur = 0.0F, S_old = 0.0F;
+	unsigned int si;
 
-	if (pos == 0)
-		pos = N;
-	pos--;
+	/* Older half: win[0 .. half - 1] (pairs with symmetric taps FINE_HD[0 .. half - 1]) */
+	for (si = 0; si < half; si++)
+		S_old += FINE_HD[si] * win[si];
 
-	/* segment 1: most recent `half` samples (taps [0, half)) */
-	if (pos >= half) {
-		for (si = 0; si < half; si++)		// vectorizable
-			S_cur += FINE_HD[si] * hist[pos - si];
-	} else {
-		for (si = 0; si <= pos; si++)		// vectorizable
-			S_cur += FINE_HD[si] * hist[pos - si];
-		for (; si < half; si++)	// vectorizable
-			S_cur += FINE_HD[si] * hist[N + pos - si];
-	}
-
-	/* segment 2: the older `half` samples (taps [half, N)) */
-	sh = (pos >= half) ? (pos - half) : (N + pos - half);
-	if (sh >= half) {
-		for (si = 0; si < half; si++)		// vectorizable
-			S_old += FINE_HD[half + si] * hist[sh - si];
-	} else {
-		for (si = 0; si <= sh; si++)		// vectorizable
-			S_old += FINE_HD[half + si] * hist[sh - si];
-		for (; si < half; si++)	// vectorizable
-			S_old += FINE_HD[half + si] * hist[N + sh - si];
-	}
+	/* Current half: win[half .. N - 1] (pairs with symmetric taps FINE_HD[half .. N - 1]) */
+	for (si = 0; si < half; si++)
+		S_cur += FINE_HD[half + si] * win[half + si];
 
 	return S_cur + corr * S_old;
 }
@@ -668,7 +644,7 @@ static int channels_init_sdr_generic(unsigned int Fc, unsigned int input_rate, f
 		channel_t *ch = &R.channels[n];
 
 		ch->dm_buffer = malloc(DMBUFSZ * sizeof(*ch->dm_buffer));
-		ch->filter_history = calloc(FIRst.fine_len, sizeof(*ch->filter_history));
+		ch->filter_history = calloc(2 * FIRst.fine_len, sizeof(*ch->filter_history));
 		if (ch->dm_buffer == NULL || ch->filter_history == NULL) {
 			perror(NULL);
 			return 1;
@@ -805,8 +781,14 @@ static void mix_phasors_direct(const float complex *restrict phasors, unsigned i
 		for (k = 0; ind < multiplier && k < len; k++, ind++) {
 			for (n = 0; n < nbch; n++) {
 				channel_t *ch = &R.channels[n];
-				ch->filter_history[ch->filter_hist_idx++] = phasors[k] * ch->oscillator[ind];
-				if (ch->filter_hist_idx >= N)
+				const float complex rotated = phasors[k] * ch->oscillator[ind];
+				float complex *restrict hist = ch->filter_history;
+				const unsigned int idx = ch->filter_hist_idx;
+
+				hist[idx]     = rotated;
+				hist[idx + N] = rotated;
+
+				if (++ch->filter_hist_idx >= N)
 					ch->filter_hist_idx = 0;
 			}
 		}
@@ -824,11 +806,9 @@ static void mix_phasors_direct(const float complex *restrict phasors, unsigned i
 	len -= k;
 	phasors += k;
 
-	// here either (ind==0 and len>=0) or len==0
-
 	// then use vectorizable loops for the remainder of the buffer
 	while (len) {
-		unsigned int lim = unlikely(len < multiplier) ? len : multiplier;	// process multiplier-sized chunks
+		unsigned int lim = unlikely(len < multiplier) ? len : multiplier;
 		unsigned int k2;
 
 		for (n = 0; n < nbch; n++) {
@@ -837,23 +817,26 @@ static void mix_phasors_direct(const float complex *restrict phasors, unsigned i
 			const float complex *restrict osc = ch->oscillator;
 			unsigned int pos = ch->filter_hist_idx;
 
-			if (pos + lim <= N) {
-				for (k2 = 0; k2 < lim; k2++)		// vectorizable
-					hist[pos + k2] = phasors[k2] * osc[k2];
-				pos += lim;
+			/* Single contiguous vectorized write into both mirrored halves (pos + lim < 2*N always) */
+			for (k2 = 0; k2 < lim; k2++) {
+				const float complex rotated = phasors[k2] * osc[k2];
+				hist[pos + k2]     = rotated;
+				hist[pos + N + k2] = rotated;
 			}
-			else {
-				unsigned int first = N - pos;
 
-				for (k2 = 0; k2 < first; k2++)		// vectorizable
-					hist[pos + k2] = phasors[k2] * osc[k2];
-				for (; k2 < lim; k2++)			// vectorizable
-					hist[k2 - first] = phasors[k2] * osc[k2];
-				pos = lim - first;
-			}
+			pos += lim;
+			if (pos >= N)
+				pos -= N;
 			ch->filter_hist_idx = pos;
 		}
 
+		/*
+		 NB. unused optim case: because N = 2 * multiplier and mix_phasors_direct always aligns to multiplier
+		 boundaries (ind starts at 0, advances by multiplier), ch->filter_hist_idx can only ever be 0 or
+		 multiplier (N / 2) when fine_filter_output_int() is called.
+		 • If hist_idx == 0: win is &hist[0], so S_old uses hist[0 .. half - 1] and S_cur uses hist[half .. N - 1].
+		 • If hist_idx == half: win is &hist[half], so S_old uses hist[half .. N - 1] and S_cur uses hist[0 .. half - 1].
+		 */
 		if (likely(multiplier == lim)) {
 			/* a full interval completed -> emit */
 			for (n = 0; n < nbch; n++) {
@@ -914,10 +897,14 @@ static void mix_phasors_arbitrary(const float complex *restrict phasors, unsigne
 		for (n = 0; n < nbch; n++) {
 			channel_t *ch = &R.channels[n];
 			float phase_mag;
+			const float complex rotated = sample * ch->mix_phase;
+			float complex *restrict hist = ch->filter_history;
+			const unsigned int idx = ch->filter_hist_idx;
 
 			// Shift this channel from its RF offset down to baseband and store
 			// the rotated sample into the shared-coefficient filter history.
-			ch->filter_history[ch->filter_hist_idx] = sample * ch->mix_phase;
+			hist[idx]     = rotated;
+			hist[idx + N] = rotated;
 			if (++ch->filter_hist_idx >= N)
 				ch->filter_hist_idx = 0;
 
@@ -935,6 +922,15 @@ static void mix_phasors_arbitrary(const float complex *restrict phasors, unsigne
 			}
 		}
 		mix_count++;
+
+		/*
+		 - When hist_idx has just wrapped to 0, the newest sample was written at N - 1 (and 2N - 1),
+		   so the contiguous window of N samples starts at hist_idx (0) and ends at N - 1.
+		 - When hist_idx is k (1 <= k < N), the newest sample was written at k - 1 (and k - 1 + N),
+		   so the contiguous window of N samples starts at hist_idx (k) and ends at k + N - 1.
+		 In every case, because hist_idx was already incremented post-write, &hist[hist_idx] points
+		 directly to the oldest sample of the contiguous N-sample window.
+		 */
 
 		// Convert the arbitrary rate into a steady 12kHz output,
 		// and when enough has accumulated, emit a decoder-rate
@@ -957,10 +953,9 @@ static void mix_phasors_arbitrary(const float complex *restrict phasors, unsigne
  * Apply a shared coarse Kaiser LPF to the input phasor stream (with the digital
  * down-conversion rotation applied per input sample) and decimate by
  * FIRst.coarse_Df.
- * Decimation is a plain periodic FIR over a ring buffer, so the per-input-sample
- * cost is one complex store plus a counter; the filter math runs once per
- * reduced sample (N_c MACs per output instead of N_c per input), which is what
- * keeps the coarse stage cheap at high input rates.
+ * Decimation uses a mirrored ring buffer (2 * N elements) so the filter math
+ * runs as a single contiguous, symmetrically folded loop once per reduced sample
+ * (N_c / 2 MACs per output), keeping the coarse stage cheap at high input rates.
  *
  * @param phasors input phasor stream
  * @param len number of complex samples in phasors
@@ -970,6 +965,7 @@ static void ddc_process(const float complex *restrict phasors, const unsigned in
 	static float complex *restrict rbuf = NULL;
 	static unsigned int rb_idx = 0;
 	const unsigned int N = FIRst.coarse_len;
+	const unsigned int half_N = N / 2U;
 	float complex rotated;
 	unsigned int i, j;
 
@@ -983,6 +979,8 @@ static void ddc_process(const float complex *restrict phasors, const unsigned in
 	}
 
 	for (i = 0; i < len; i++) {
+		unsigned int idx;
+
 		if (rb_idx == ACARSDEC_REDUCED_BUF_LEN) {
 			// buffer full, pass to mixer
 			if (FIRst.coarse_mult)
@@ -1002,25 +1000,25 @@ static void ddc_process(const float complex *restrict phasors, const unsigned in
 		if ((++FIRst.ddc_count & (MIX_RENORM_INTERVAL - 1U)) == 0)
 			FIRst.ddc_rot /= cabsf(FIRst.ddc_rot);
 
-		// filter history ring buffer
-		COARSE_HIST[FIRst.coarse_hidx++] = rotated;
-		if (FIRst.coarse_hidx >= N)
+		// Mirrored filter history ring buffer (COARSE_HIST has capacity 2 * N)
+		idx = FIRst.coarse_hidx;
+		COARSE_HIST[idx]     = rotated;
+		COARSE_HIST[idx + N] = rotated;
+
+		if (++FIRst.coarse_hidx >= N)
 			FIRst.coarse_hidx = 0;
 
 		if (++FIRst.coarse_dcount == FIRst.coarse_Df) {
+			const float complex *restrict hist_win = &COARSE_HIST[FIRst.coarse_hidx];
 			float complex acc = 0.0F;
-			unsigned int pos;
 
 			FIRst.coarse_dcount = 0;
-			/* Most recent sample is at pos. Tap j (j=0 most recent) reads
-			 HIST[(pos - j) mod N], which splits at the ring wrap point into
-			 two contiguous descending runs - no per-iteration branch. */
-			pos = (FIRst.coarse_hidx == 0) ? (N - 1U) : (FIRst.coarse_hidx - 1U);
 
-			for (j = 0; j <= pos; j++)	// vectorizable
-				acc += COARSE_HD[j] * COARSE_HIST[pos - j];
-			for (; j < N; j++)		// vectorizable
-				acc += COARSE_HD[j] * COARSE_HIST[N + pos - j];
+			/* Single contiguous, symmetrically folded FIR loop (requires N to be even).
+			 Because coarse_hidx was already incremented post-write, &COARSE_HIST[coarse_hidx]
+			 points directly to the oldest sample in the N-sample window. */
+			for (j = 0; j < half_N; j++)	// vectorizable
+				acc += COARSE_HD[j] * (hist_win[j] + hist_win[N - 1U - j]);
 
 			rbuf[rb_idx++] = acc;
 		}
