@@ -133,14 +133,13 @@ static void kaiser_filter_design(float *restrict const h, const unsigned int n,
 				 const double fc, const double fs, const double beta)
 {
 	const double center = (n - 1) / 2.0;
+	const unsigned int half = n / 2U;
 	double sum = 0.0;
 	unsigned int i;
 
-	for (i = 0; i < n; i++) {
+	for (i = 0; i < half; i++) {
 		const double t = i - center;
-		double h_i;
-		/* Kaiser window */
-		double u;
+		double u;	// Kaiser window
 
 		if (beta == 0.0) {
 			u = 1.0;
@@ -158,18 +157,27 @@ static void kaiser_filter_design(float *restrict const h, const unsigned int n,
 			u = s;
 		}
 
-		if (t == 0.0)
-			h_i = 2.0 * fc / fs;
-		else
-			h_i = sin(2.0 * M_PI * fc * t / fs) / (M_PI * t);
+		/* Handle center tap if n is odd */
+		if (n & 1U) {
+			const double val = 2.0 * fc / fs; /* I_0(beta) / I_0(beta) = 1.0 before normalization */
+			h[half] = (float)val;
+			sum += val;
+		}
 
-		h[i] = (float)(h_i * u);
-		sum += h[i];
+		const double val = (sin(2.0 * M_PI * fc * t / fs) / (M_PI * t)) * u;
+		h[i] = (float)val;
+		sum += 2.0 * val;
 	}
 
-	if (sum > 0.0)
-		for (i = 0; i < n; i++)
-			h[i] /= (float)sum;
+	/* Normalize the computed half and mirror to the second half */
+	if (sum > 0.0) {
+		const unsigned int limit = half + (n & 1U);
+		for (i = 0; i < limit; i++)
+			h[i] = (float)((double)h[i] / sum);
+	}
+
+	for (i = 0; i < half; i++)
+		h[n - 1U - i] = h[i];
 }
 
 /**
