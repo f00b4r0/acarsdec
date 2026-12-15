@@ -391,7 +391,7 @@ static double coarse_filter_max_stopband(const float *h, const unsigned int n,
 }
 
 /**
- * Sparse search for the minimum number of taps for a Kaiser-windowed low-pass FIR.
+ * Sparse search for the minimum even number of taps for a Kaiser-windowed low-pass FIR.
  * Start from the algebraic estimation, do an exponentional downward search for the low boundary,
  * then a binary search between these upper and lower bounds.
  * It might miss some shorter optimums but that's ok.
@@ -408,7 +408,7 @@ static unsigned int coarse_filter_length(const double fs,
 	const double target_att = pow(10, -ACARSDEC_COARSE_ATT_DB/20.0);
 	float hbuf[ACARSDEC_COARSE_MAX_LEN];
 	double dw, order, max_att = 0.0;
-	unsigned int high, low = 1U, step = 1U;
+	unsigned int high, low = 1U, step = 2U;
 
 	vprerr("coarse filter parameters: fs=%.fHz, fcut=%.fHz, fstop=%.fHz\n", fs, fc, fstop);
 	if (fc <= 0.0 || fstop <= fc || fstop >= fs / 2.0)
@@ -422,13 +422,14 @@ static unsigned int coarse_filter_length(const double fs,
 	dw = 2.0 * M_PI * (fstop - fc) / fs;
 	order = (ACARSDEC_COARSE_ATT_DB - 8.0) / (2.285 * dw);
 	high = (unsigned int)ceil(order) + 1U;
+	high = (high + 1U) & ~1U;	// even up
 	// clamp
 	if (high > ACARSDEC_COARSE_MAX_LEN)
 		high = ACARSDEC_COARSE_MAX_LEN;
 
-	/* 2. Downward exponential search to find a tight lower bound near the ceiling */
-	while (high > 1U) {
-		unsigned int test_n = (high > step) ? (high - step) : 1U;
+	/* 2. Downward exponential search to find a tight lower bound near the ceiling - tests even taps */
+	while (high > 2U) {
+		unsigned int test_n = (high > step) ? (high - step) : 2U;
 
 		kaiser_filter_design(hbuf, test_n, fc, fs, ACARSDEC_COARSE_BETA);
 		max_att = coarse_filter_max_stopband(hbuf, test_n, fs, fstop);
@@ -440,14 +441,14 @@ static unsigned int coarse_filter_length(const double fs,
 			step *= 2U;
 		}
 		else { 				// Spec failed; we now have a tight [low, high] window
-			low = test_n + 1U;
+			low = test_n + 2U;
 			break;
 		}
 	}
 
-	/* 3. Binary search within the localized [low, high] window */
+	/* 3. Binary search within the localized [low, high] window - even taps */
 	while (low < high) {
-		unsigned int mid = low + (high - low) / 2U;
+		unsigned int mid = (low + (high - low) / 2U) & ~1U;
 
 		kaiser_filter_design(hbuf, mid, fc, fs, ACARSDEC_COARSE_BETA);
 		max_att = coarse_filter_max_stopband(hbuf, mid, fs, fstop);
@@ -457,7 +458,7 @@ static unsigned int coarse_filter_length(const double fs,
 		if (max_att <= target_att)	// Still meets spec; try fewer taps
 			high = mid;
 		else				// Spec failed; need more taps
-			low = mid + 1U;
+			low = mid + 2U;
 	}
 
 	// if we're still clamped, we most likely haven't found a working filter
