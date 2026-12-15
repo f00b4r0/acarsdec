@@ -4,6 +4,11 @@ project (acarsdec C)
 add_compile_options(-Ofast)
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall")
+set(CMAKE_C_STANDARD 11)
+# Prevent CMake from silently falling back to an older standard if unsupported
+set(CMAKE_C_STANDARD_REQUIRED ON)
+# Enable compiler-specific extensions
+set(CMAKE_C_EXTENSIONS ON)
 
 include(CMakeDependentOption)
 
