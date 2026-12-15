@@ -25,6 +25,8 @@
 #include <sys/time.h>
 #include <time.h>
 #include <complex.h>
+#include <stdalign.h>
+#include <stddef.h>
 #ifdef HAVE_LIBACARS
 #include <libacars/libacars.h>
 #include <libacars/reassembly.h>
@@ -53,7 +55,16 @@
  #define unlikely(x)	(x)
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+ #define ASSUME_ALIGNED64(ptr) __builtin_assume_aligned((ptr), 64)
+#else
+ #define ASSUME_ALIGNED64(ptr) (ptr)
+#endif
+
 #define vprerr(fmt, ...)	do { if (unlikely(R.verbose)) fprintf(stderr, fmt, ## __VA_ARGS__); } while(0)
+
+/// Helper: round byte size up to a multiple of 64 (required by C11 aligned_alloc)
+#define align64_size(bytes)	(((size_t)bytes + 63U) & ~(size_t)63U)
 
 typedef struct mskblk_s {
 	struct mskblk_s *prev;
@@ -100,35 +111,42 @@ typedef struct {
 	char *txt;
 } acarsmsg_t;
 
+enum acars_state { PREKEY, SYNC, SOH1, TXT, CRC1, CRC2, END };
+
 typedef struct {
-	msgblk_t *blk;
-	float *restrict dm_buffer;		// INTRATE-sampled signal magnitude buffer
-	float complex *restrict inb;		// oversampled bit circular buffer
-	float complex mix_phase;		// arbitrary-rate SDR NCO state (global phase, renormalized periodically)
-	float complex mix_step;			// arbitrary-rate SDR NCO increment
-	float mix_scale;			// arbitrary-rate SDR NCO scale factor (for renormalization)
-	float complex *restrict oscillator;	// integer path: scaled per-interval local INTRATE oscillator
-	float complex interval_corr;		// integer path: phase correction for the older history segment
-	float complex *restrict filter_history;	// per-channel filter history ring buffer (shared-coefficient fine filter)
-	unsigned int filter_hist_idx;		// filter history write index
-	float MskPhi;				// MSK oscillator phase
-	float MskDphi;				// MSK oscillator phase offset
-	float MskDf;				// MSK oscillator phase offset integral
-	float MskMag;				// signal magnitude moving average
-	float MskPwr;				// signal power moving average (average of magnitude squared)
-	float MskNF;				// noise floor moving average (average of magnitude outside of msg blocks)
-	float MskClk;				// MSK bit clock
-	unsigned int MskS;			// MSK sample index
-	unsigned int idx;			// `inb` buffer index
+	/* --- Cache Line 0 (0..51 bytes on 64-bit): Hot per-sample mixer & ring buffer --- */
+	alignas(64) float complex *restrict filter_history;	// 8B | 4B  per-channel filter history ring buffer (shared-coefficient fine filter)
+	float complex *restrict oscillator;	// 8B | 4B  integer path: scaled per-interval local INTRATE oscillator
+	float complex mix_phase;		// 8B	    arbitrary-rate SDR NCO state (global phase, renormalized periodically)
+	float complex mix_step;			// 8B	    arbitrary-rate SDR NCO increment
+	float complex interval_corr;		// 8B	    integer path: phase correction for the older history segment
+	unsigned int filter_hist_idx;		// 4B	    filter history write index
+	float mix_scale;			// 4B	    arbitrary-rate SDR NCO scale factor (for renormalization)
+	unsigned int Fr;			// 4B	    channel frequency (in Hz) (cold metadata tucked into Line 0's remaining 16B)
+	uint8_t chn;				// 1B	    channel number
+						// -> 53 | 45 bytes total
 
-	unsigned int Fr;			// channel frequency (in Hz)
+	/* --- Cache Line 1 (64..127 bytes on 64-bit): 12 kHz MSK demod & packet state --- */
+	alignas(64) float *restrict dm_buffer;		// 8B | 4B  INTRATE-sampled signal magnitude buffer
+	float complex *restrict inb;		// 8B | 4B  oversampled bit circular buffe
+	msgblk_t *blk;				// 8B | 4B
+	float MskPhi;				// 4B	    MSK oscillator phase
+	float MskDphi;				// 4B	    MSK oscillator phase offset
+	float MskDf;				// 4B	    MSK oscillator phase offset integral
+	float MskMag;				// 4B	    signal magnitude moving average
+	float MskPwr;				// 4B	    signal power moving average (average of magnitude squared)
+	float MskNF;				// 4B	    noise floor moving average (average of magnitude outside of msg blocks)
+	float MskClk;				// 4B	    MSK bit clock
+	unsigned int MskS;			// 4B	    MSK sample index
+	unsigned int idx;			// 4B	    `inb` buffer index
+	int8_t count;				// 1B	    counter for number of heard PREKEY sync bytes
+	uint8_t outbits;			// 1B	    MSK-decoded bits buffer
+	uint8_t nbits;				// 1B	    bits remaining to populate in `outbits`
+	uint8_t Acarsstate;			// 1B	    (holds acars_state values) current state of the ACARS decoder state machine
+} channel_t __attribute__((aligned(64)));
 
-	enum { PREKEY, SYNC, SOH1, TXT, CRC1, CRC2, END } Acarsstate;	// current state of the ACARS decoder state machine
-	uint8_t chn;				// channel number
-	int8_t count;				// counter for number of heard PREKEY sync bytes
-	uint8_t outbits;			// MSK-decoded bits buffer
-	uint8_t nbits;				// bits remaining to populate in `outbits`
-} channel_t;
+_Static_assert(offsetof(channel_t, dm_buffer) == 64, "dm_buffer must start at cache line boundary (offset 64)");
+_Static_assert(sizeof(channel_t) == 128, "channel_t must be exactly 128 bytes (2|4 cache lines)");
 
 typedef struct output_s {
 	enum { FMT_ONELINE = 1, FMT_FULL, FMT_MONITOR, FMT_PP, FMT_NATIVE, FMT_JSON, FMT_ROUTEJSON } fmt;
@@ -141,11 +159,12 @@ typedef struct output_s {
 typedef struct {
 	channel_t *channels;
 	unsigned int nbch;
+	unsigned int rateMult;
 	volatile bool running;
 	bool verbose;
-	bool ts;		// timestamp output
 
 	// used only in output
+	bool ts;		// timestamp output
 	bool airflt;
 	bool emptymsg;
 	bool statsd;
@@ -162,7 +181,6 @@ typedef struct {
 	float gain;
 	int ppm;
 	int bias;
-	unsigned int rateMult;
 #ifdef WITH_SDRPLAY
 	int lnaState;
 	int gRdB;
