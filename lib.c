@@ -48,16 +48,18 @@
  * is identical per channel and there is zero per-channel coefficient overhead.
  */
 /**
- * ACARSDEC_FINE_FC_HZ (6 kHz) — passband edge. The ACARS MSK signal occupies
+ * ACARSDEC_FINE_FC_HZ (4.2 kHz) — passband edge. The ACARS MSK signal occupies
  * ~1.2-2.4 kHz above baseband (mark tone at MSKFREQMARK 2400 Hz, space tone at
- * MSKFREQSPACE 1200 Hz, center at 1800 Hz); 6 kHz is comfortably above that and
- * well below the 25 kHz adjacent-channel spacing.
+ * MSKFREQSPACE 1200 Hz, center at 1800 Hz); 4200 puts the -0.1 dB flat passband
+ * edge at ~3400 Hz (completely flat across both 1200 Hz space and 2400 Hz mark + sidebands)
+ * and hits -65 dB stopband attenuation right at 6250 Hz.
+
  */
-#define ACARSDEC_FINE_FC_HZ 6000.0f
+#define ACARSDEC_FINE_FC_HZ 4200.0
 
 /**
- * ACARSDEC_FINE_BETA (5.65f) — Kaiser beta. Per the classic Kaiser rule of
- * thumb (beta = 0.1102 * (A - 8.7) for A > 50 dB), 5.653 corresponds to ~60 dB
+ * ACARSDEC_FINE_BETA (6.5) — Kaiser beta. Per the classic Kaiser rule of
+ * thumb (beta = 0.1102 * (A - 8.7) for A > 50 dB), 6.5 corresponds to ~67 dB
  * window attenuation.
 ```
  static double kaiser_beta(const double attenuation_db)
@@ -73,7 +75,7 @@
  }
 ```
  */
-#define ACARSDEC_FINE_BETA 5.653f
+#define ACARSDEC_FINE_BETA 6.5
 
 /**
  * ACARSDEC_FINE_MAX_LEN (512) — tap-count cap for the direct (full-rate) path.
@@ -185,16 +187,17 @@ static void kaiser_filter_design(float *restrict const h, const unsigned int n,
 /**
  * Number of taps for the fine filter at the given sample rate.
  *
- * Default is 2 taps per INTRATE output interval (2 * fs / INTRATE), which
+ * Default is 4 taps per INTRATE output interval (rounded up 4 * fs / INTRATE), which
  * keeps the filter just long enough to provide good adjacent-channel
  * rejection for the ACARS passband, at modest tap count.
  *
  * @param fs sample rate (Hz)
- * @return number of taps
+ * @return even number of taps for 0.5-sample group delay and guaranteed zero at nyquist
  */
 static unsigned int fine_filter_length(const double fs)
 {
-	return (unsigned int)(2.0 * fs / (double)INTRATE);
+	const unsigned int len = (unsigned int)(4.0 * fs / (double)INTRATE + 0.5);
+	return (len + 1U) & ~1U;	/* Always even */
 }
 
 /**
@@ -279,12 +282,14 @@ static float complex fine_filter_output(const float complex *restrict const hist
 }
 
 /**
- * Compute one fine filter output sample from a history ring buffer.
- * local oscillator table version.
+ * Compute one fine filter output sample from a non-mirrored history ring buffer.
+ * Local oscillator table version spanning 4 INTRATE intervals (N == 4 * multiplier).
+ *
  * The integer path rotates samples with a per-interval local oscillator table for speed.
- * Because the history spans exactly two intervals (N = 2 * multiplier), the samples of the older segment carry
- * one extra interval of rotation (exp(-j*2*pi*delta_f*multiplier/Fs)) relative to the current segment.
- * The per-channel correction factor e^{+j*theta}, theta = 2*pi*delta_f/INTRATE, applied to exactly the older segment
+ * Because the history spans exactly 4 intervals (N = 4 * multiplier), the samples of the older segment carry
+ * 1, 2 and 3 extra interval of rotation (exp(-j*2*pi*delta_f*multiplier/Fs)) relative to the newest segment.
+ * The per-channel correction factor e^{+j*theta}, theta = 2*pi*delta_f/INTRATE, applied to the older segments
+ * per Horner's rule (which evaluates S0 + corr*(S1 + corr*(S2 + corr*S3)) with just 3 complex multiplications)
  * restores phase continuity and the true filter response. Without it the narrowband target signal cancels across
  * interval boundaries in the FIR sum.
  *
@@ -293,23 +298,35 @@ static float complex fine_filter_output(const float complex *restrict const hist
  * @param corr complex correction factor for the older segment
  * @return the complex filtered output sample
  */
-static float complex fine_filter_output_int(const float complex *restrict const hist, const unsigned int hist_idx, const float complex corr)
+static float complex fine_filter_output_int(const float complex *restrict const hist,
+					    const unsigned int hist_idx,
+					    const float complex corr)
 {
 	const unsigned int N = FIRst.fine_len;
-	const unsigned int half = N / 2U;
-	/* hist_idx is ALWAYS 0 or half because N == 2 * multiplier and emission
-	 * only occurs at exact multiplier boundaries. */
-	const float complex *restrict p_old = (hist_idx == 0U) ? &hist[0]    : &hist[half];
-	const float complex *restrict p_cur = (hist_idx == 0U) ? &hist[half] : &hist[0];
-	float complex S_old = 0.0F, S_cur = 0.0F;
+	const unsigned int m = N / 4U;	/* == multiplier */
+
+	/* hist_idx is ALWAYS 0, m, 2*m, or 3*m */
+	const unsigned int i0 = hist_idx;
+	const unsigned int i1 = (i0 + m >= N) ? (i0 + m - N) : (i0 + m);
+	const unsigned int i2 = (i1 + m >= N) ? (i1 + m - N) : (i1 + m);
+	const unsigned int i3 = (i2 + m >= N) ? (i2 + m - N) : (i2 + m);
+
+	const float complex *restrict p3 = &hist[i0];	/* Oldest interval (3 intervals behind) */
+	const float complex *restrict p2 = &hist[i1];	/* 2 intervals behind */
+	const float complex *restrict p1 = &hist[i2];	/* 1 interval behind */
+	const float complex *restrict p0 = &hist[i3];	/* Most recent interval */
+
+	float complex S0 = 0.0F, S1 = 0.0F, S2 = 0.0F, S3 = 0.0F;
 	unsigned int si;
 
-	for (si = 0; si < half; si++) {
-		S_old += FINE_HD[si]        * p_old[si];
-		S_cur += FINE_HD[half + si] * p_cur[si];
+	for (si = 0; si < m; si++) {
+		S3 += FINE_HD[si]          * p3[si];
+		S2 += FINE_HD[m + si]      * p2[si];
+		S1 += FINE_HD[2U * m + si] * p1[si];
+		S0 += FINE_HD[3U * m + si] * p0[si];
 	}
 
-	return S_cur + corr * S_old;
+	return S0 + corr * (S1 + corr * (S2 + corr * S3));
 }
 
 /**
