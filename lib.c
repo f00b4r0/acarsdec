@@ -48,18 +48,18 @@
  * is identical per channel and there is zero per-channel coefficient overhead.
  */
 /**
- * ACARSDEC_FINE_FC_HZ (4.2 kHz) — passband edge. The ACARS MSK signal occupies
+ * ACARSDEC_FINE_FC_HZ (4.3 kHz) — passband edge. The ACARS MSK signal occupies
  * ~1.2-2.4 kHz above baseband (mark tone at MSKFREQMARK 2400 Hz, space tone at
- * MSKFREQSPACE 1200 Hz, center at 1800 Hz); 4200 puts the -0.1 dB flat passband
+ * MSKFREQSPACE 1200 Hz, center at 1800 Hz); 4300 puts the -0.1 dB flat passband
  * edge at ~3400 Hz (completely flat across both 1200 Hz space and 2400 Hz mark + sidebands)
- * and hits -65 dB stopband attenuation right at 6250 Hz.
+ * and hits -60 dB stopband attenuation right around 6000 Hz.
 
  */
-#define ACARSDEC_FINE_FC_HZ 4200.0
+#define ACARSDEC_FINE_FC_HZ 4300.0
 
 /**
- * ACARSDEC_FINE_BETA (6.5) — Kaiser beta. Per the classic Kaiser rule of
- * thumb (beta = 0.1102 * (A - 8.7) for A > 50 dB), 6.5 corresponds to ~67 dB
+ * ACARSDEC_FINE_BETA (~6.0) — Kaiser beta. Per the classic Kaiser rule of
+ * thumb (beta = 0.1102 * (A - 8.7) for A > 50 dB), 6.5 corresponds to ~63 dB
  * window attenuation.
 ```
  static double kaiser_beta(const double attenuation_db)
@@ -75,7 +75,7 @@
  }
 ```
  */
-#define ACARSDEC_FINE_BETA 6.5
+#define ACARSDEC_FINE_BETA 5.98386	// 63dB sweet spot
 
 /**
  * ACARSDEC_FINE_MAX_LEN (512) — tap-count cap for the direct (full-rate) path.
@@ -187,17 +187,21 @@ static void kaiser_filter_design(float *restrict const h, const unsigned int n,
 /**
  * Number of taps for the fine filter at the given sample rate.
  *
- * Default is 4 taps per INTRATE output interval (rounded up 4 * fs / INTRATE), which
+ * Default is 3 taps per INTRATE output interval (rounded up 3 * fs / INTRATE - 3 * mult for the integer path) which
  * keeps the filter just long enough to provide good adjacent-channel
  * rejection for the ACARS passband, at modest tap count.
  *
  * @param fs sample rate (Hz)
- * @return even number of taps for 0.5-sample group delay and guaranteed zero at nyquist
+ * @param mult integer multiplier (if any)
+ * @return number of taps
  */
-static unsigned int fine_filter_length(const double fs)
+static inline unsigned int fine_filter_length(const double fs, const unsigned int mult)
 {
-	const unsigned int len = (unsigned int)(4.0 * fs / (double)INTRATE + 0.5);
-	return (len + 1U) & ~1U;	/* Always even */
+	if (mult)
+		return 3U * mult;	/* Exact 3 intervals for integer-rate path */
+
+	const unsigned int len = (unsigned int)(3.0 * fs / (double)INTRATE + 0.5);
+	return (len + 1U) & ~1U;	/* Always even for arbitrary-rate symmetric folding */
 }
 
 /**
@@ -283,13 +287,13 @@ static float complex fine_filter_output(const float complex *restrict const hist
 
 /**
  * Compute one fine filter output sample from a non-mirrored history ring buffer.
- * Local oscillator table version spanning 4 INTRATE intervals (N == 4 * multiplier).
+ * Local oscillator table version spanning 3 INTRATE intervals (N == 3 * multiplier).
  *
  * The integer path rotates samples with a per-interval local oscillator table for speed.
  * Because the history spans exactly 4 intervals (N = 4 * multiplier), the samples of the older segment carry
  * 1, 2 and 3 extra interval of rotation (exp(-j*2*pi*delta_f*multiplier/Fs)) relative to the newest segment.
  * The per-channel correction factor e^{+j*theta}, theta = 2*pi*delta_f/INTRATE, applied to the older segments
- * per Horner's rule (which evaluates S0 + corr*(S1 + corr*(S2 + corr*S3)) with just 3 complex multiplications)
+ * per Horner's rule (which evaluates S0 + corr*(S1 + corr*S2) with just 3 complex multiplications)
  * restores phase continuity and the true filter response. Without it the narrowband target signal cancels across
  * interval boundaries in the FIR sum.
  *
@@ -303,35 +307,31 @@ static float complex fine_filter_output_int(const float complex *restrict const 
 					    const float complex corr)
 {
 	const unsigned int N = FIRst.fine_len;
-	const unsigned int m = N / 4U;	/* == multiplier */
+	const unsigned int m = N / 3U;	/* == multiplier */
 
-	/* hist_idx is ALWAYS 0, m, 2*m, or 3*m */
+	/* hist_idx is ALWAYS 0, m, or 2*m */
 	const unsigned int i0 = hist_idx;
 	const unsigned int i1 = (i0 + m >= N) ? (i0 + m - N) : (i0 + m);
 	const unsigned int i2 = (i1 + m >= N) ? (i1 + m - N) : (i1 + m);
-	const unsigned int i3 = (i2 + m >= N) ? (i2 + m - N) : (i2 + m);
 
-	const float complex *restrict p3 = &hist[i0];	/* Oldest interval (3 intervals behind) */
-	const float complex *restrict p2 = &hist[i1];	/* 2 intervals behind */
-	const float complex *restrict p1 = &hist[i2];	/* 1 interval behind */
-	const float complex *restrict p0 = &hist[i3];	/* Most recent interval */
+	const float complex *restrict p2 = &hist[i0];	/* Oldest interval (2 intervals behind) */
+	const float complex *restrict p1 = &hist[i1];	/* 1 interval behind */
+	const float complex *restrict p0 = &hist[i2];	/* Most recent interval */
 
-	float complex S0 = 0.0F, S1 = 0.0F, S2 = 0.0F, S3 = 0.0F;
+	float complex S0 = 0.0F, S1 = 0.0F, S2 = 0.0F;
 	unsigned int si;
 
-	/* Pass 1: older two intervals (keeps live YMM registers <= 6, zero spills) */
+	/* Pass 1: older two intervals */
 	for (si = 0; si < m; si++) {
-		S3 += FINE_HD[si]     * p3[si];
-		S2 += FINE_HD[m + si] * p2[si];
+		S2 += FINE_HD[si]     * p2[si];
+		S1 += FINE_HD[m + si] * p1[si];
 	}
 
-	/* Pass 2: newer two intervals */
-	for (si = 0; si < m; si++) {
-		S1 += FINE_HD[2U * m + si] * p1[si];
-		S0 += FINE_HD[3U * m + si] * p0[si];
-	}
+	/* Pass 2: newest interval */
+	for (si = 0; si < m; si++)
+		S0 += FINE_HD[2U * m + si] * p0[si];
 
-	return S0 + corr * (S1 + corr * (S2 + corr * S3));
+	return S0 + corr * (S1 + corr * S2);
 }
 
 /**
@@ -645,14 +645,15 @@ static int channels_init_sdr_generic(unsigned int Fc, unsigned int input_rate, f
 
 	coarse_filter_disable();
 
-	filter_len = fine_filter_length((double)input_rate);
+	mult = (!(input_rate % INTRATE)) ? input_rate / INTRATE : 0;
+	filter_len = fine_filter_length((double)input_rate, mult);
 
 	// High input rate: try DDC
 	if (filter_len > ACARSDEC_FINE_MAX_LEN){
 		if (channels_init_sdr_ddc(&Fc, &input_rate, scale))
 			return 1;
 		else
-			filter_len = fine_filter_length((double)input_rate);
+			filter_len = fine_filter_length((double)input_rate, mult);
 	}
 
 	fine_filter_init(filter_len, (double)input_rate);
