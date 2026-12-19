@@ -70,7 +70,7 @@ static inline void putbit(float v, channel_t *ch)
 }
 
 static const float PLLKi = 71e-7/BITLEN;
-static const float PLLKp = 60e-3/BITLEN;
+static const float PLLKp = 30e-3/BITLEN;
 
 void demodMSK(channel_t *ch, int len)
 {
