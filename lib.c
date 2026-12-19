@@ -266,21 +266,50 @@ static void fine_filter_init(const unsigned int len, const double fs)
  * Compute one fine filter output sample from a mirrored history ring buffer.
  * NCO version.
  *
- * @param hist mirrored history buffer (capacity == 2 * FIRst.fine_len)
+ * Operation: let oldest = hist_idx (since hist_idx was already incremented post-write oldest is the index of tap 0,
+ * and newest = (oldest == 0) ? (N - 1) : (oldest - 1) is the index of tap N - 1):
+ * - As si runs from 0 to half_N - 1:
+ *	 - The forward index oldest + si wraps at N after step_fwd = N - oldest iterations
+ *	 - The backward index newest - si wraps below 0 after step_rev = newest + 1 iterations
+ *	 - Because N is even and oldest + newest == N - 1 (when oldest > 0), step_fwd == N - oldest and step_rev == oldest,
+ *	   so one wraps at k_wrap = min(oldest, N - oldest) and the other never wraps before half_N
+ * That means at most TWO contiguous loops with zero modulo, zero double-writes, and 50% cache footprint
+
+ * @param hist history buffer (capacity == FIRst.fine_len)
  * @param hist_idx next write index in [0, FIRst.fine_len - 1]
  * @return the complex filtered output sample
  */
 static float complex fine_filter_output(const float complex *restrict const hist, const unsigned int hist_idx)
 {
-	const unsigned int len = FIRst.fine_len;
-	const unsigned int half_len = len / 2U;
-	const float complex *restrict win = &hist[hist_idx];
-	float complex acc = 0.0f;
-	unsigned int si;
+	const unsigned int N = FIRst.fine_len;
+	const unsigned int half_N = N / 2U;
+	float complex acc = 0.0F;
+	unsigned int si = 0;
 
-	/* Single contiguous loop with symmetric folding (requires len to be even) */
-	for (si = 0; si < half_len; si++)
-		acc += FINE_HD[si] * (win[si] + win[len - 1U - si]);
+	/* oldest is at hist_idx; newest is at (hist_idx == 0 ? N - 1 : hist_idx - 1) */
+	if (hist_idx == 0U) {
+		/* No wrap anywhere: oldest = 0..half_N-1, newest = N-1..half_N */
+		for (si = 0; si < half_N; si++)
+			acc += FINE_HD[si] * (hist[si] + hist[N - 1U - si]);
+	} else if (hist_idx <= half_N) {
+		/* Reverse pointer (hist_idx - 1 - si) hits 0 first at si == hist_idx */
+		const unsigned int first = hist_idx;
+		const unsigned int rev_base = hist_idx - 1U;
+
+		for (si = 0; si < first; si++)
+			acc += FINE_HD[si] * (hist[hist_idx + si] + hist[rev_base - si]);
+		for (; si < half_N; si++)
+			acc += FINE_HD[si] * (hist[hist_idx + si] + hist[N + rev_base - si]);
+	} else {
+		/* Forward pointer (hist_idx + si) hits N first at si == N - hist_idx */
+		const unsigned int first = N - hist_idx;
+		const unsigned int rev_base = hist_idx - 1U;
+
+		for (si = 0; si < first; si++)
+			acc += FINE_HD[si] * (hist[hist_idx + si] + hist[rev_base - si]);
+		for (; si < half_N; si++)
+			acc += FINE_HD[si] * (hist[hist_idx + si - N] + hist[rev_base - si]);
+	}
 
 	return acc;
 }
@@ -667,8 +696,7 @@ static int channels_init_sdr_generic(unsigned int Fc, unsigned int input_rate, f
 
 	for (n = 0; n < R.nbch; n++) {
 		channel_t *ch = &R.channels[n];
-		// FIR history len: mirrored buf for arbitrary rate, zero-mirror for multiplier
-		unsigned int firhlen = mult ? FIRst.fine_len : 2 * FIRst.fine_len;
+		unsigned int firhlen = FIRst.fine_len;
 
 		ch->dm_buffer = malloc(DMBUFSZ * sizeof(*ch->dm_buffer));
 		ch->filter_history = aligned_alloc(64, align64_size(firhlen * sizeof(*ch->filter_history)));
@@ -923,7 +951,6 @@ static void mix_phasors_arbitrary(const float complex *restrict phasors, unsigne
 			// Shift this channel from its RF offset down to baseband and store
 			// the rotated sample into the shared-coefficient filter history.
 			hist[idx]     = rotated;
-			hist[idx + N] = rotated;
 			if (++ch->filter_hist_idx >= N)
 				ch->filter_hist_idx = 0;
 
