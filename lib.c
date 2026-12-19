@@ -319,9 +319,14 @@ static float complex fine_filter_output_int(const float complex *restrict const 
 	float complex S0 = 0.0F, S1 = 0.0F, S2 = 0.0F, S3 = 0.0F;
 	unsigned int si;
 
+	/* Pass 1: older two intervals (keeps live YMM registers <= 6, zero spills) */
 	for (si = 0; si < m; si++) {
-		S3 += FINE_HD[si]          * p3[si];
-		S2 += FINE_HD[m + si]      * p2[si];
+		S3 += FINE_HD[si]     * p3[si];
+		S2 += FINE_HD[m + si] * p2[si];
+	}
+
+	/* Pass 2: newer two intervals */
+	for (si = 0; si < m; si++) {
 		S1 += FINE_HD[2U * m + si] * p1[si];
 		S0 += FINE_HD[3U * m + si] * p0[si];
 	}
