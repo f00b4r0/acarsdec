@@ -669,7 +669,6 @@ static int channels_init_sdr_ddc(unsigned int *Fc, unsigned int *input_rate, con
 static int channels_init_sdr_generic(unsigned int Fc, unsigned int input_rate, float scale)
 {
 	unsigned int n, mult, filter_len;
-	float correctionPhase;
 
 	if (!input_rate)
 		return 1;
@@ -698,6 +697,8 @@ static int channels_init_sdr_generic(unsigned int Fc, unsigned int input_rate, f
 	for (n = 0; n < R.nbch; n++) {
 		channel_t *ch = &R.channels[n];
 		unsigned int firhlen = FIRst.fine_len;
+		const double delta_f = (double)ch->Fr - (double)Fc;
+		const float correctionPhase = (float)(2.0 * M_PI * delta_f / input_rate);
 
 		ch->dm_buffer = malloc(DMBUFSZ * sizeof(*ch->dm_buffer));
 		ch->filter_history = aligned_alloc(64, align64_size(firhlen * sizeof(*ch->filter_history)));
@@ -709,7 +710,6 @@ static int channels_init_sdr_generic(unsigned int Fc, unsigned int input_rate, f
 
 		ch->filter_hist_idx = 0;
 
-		correctionPhase = (signed)(ch->Fr - Fc) / (float)input_rate * (float)(2.0 * M_PI);
 		vprerr("#%d: Fc = %uHz, Fr = %uHz, phase = % f (%+dHz)\n",
 		       n+1, Fc, ch->Fr, correctionPhase, (signed)(ch->Fr - Fc));
 
