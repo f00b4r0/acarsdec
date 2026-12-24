@@ -1,7 +1,8 @@
-cmake_minimum_required (VERSION 3.12)
+cmake_minimum_required (VERSION 3.13)
 project (acarsdec C)
 
-add_compile_options(-Ofast)
+# Use -Ofast for all builds except Debug (use -O0 -g in Debug)
+add_compile_options("$<$<NOT:$<CONFIG:Debug>>:-Ofast>" "$<$<CONFIG:Debug>:-O0;-g>")
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall")
 
@@ -170,6 +171,12 @@ endif()
 message ( STATUS "Using libSoapySDR: ${WITH_SOAPY}")
 
 target_link_libraries( acarsdec pthread m )
+
+# Strip binary after linking unless building in Debug mode
+add_custom_command(TARGET acarsdec POST_BUILD
+    COMMAND "$<$<NOT:$<CONFIG:Debug>>:${CMAKE_STRIP}>" "$<$<NOT:$<CONFIG:Debug>>:$<TARGET_FILE:acarsdec>>"
+    COMMAND_EXPAND_LISTS
+)
 
 install(TARGETS acarsdec
 	RUNTIME DESTINATION bin
