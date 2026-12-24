@@ -258,8 +258,8 @@ fail:
 	return -1;
 }
 
-static void sdrplayRXCallback(short *xi,
-			      short *xq,
+static void sdrplayRXCallback(short *restrict xi,
+			      short *restrict xq,
 			      sdrplay_api_StreamCbParamsT *params,
 			      unsigned int numSamples,
 			      unsigned int reset,
@@ -303,8 +303,8 @@ fail:
 
 static unsigned int nextSampleNum = 0xffffffff;
 
-static void sdrplayRXCallback(short *xi,
-			      short *xq,
+static void sdrplayRXCallback(short *restrict xi,
+			      short *restrict xq,
 			      sdrplay_api_StreamCbParamsT *params,
 			      unsigned int numSamples,
 			      unsigned int reset,
@@ -332,11 +332,17 @@ static void sdrplayRXCallback(short *xi,
 	while (numSamples) {
 		/* mult-sized chunks */
 		lim = numSamples < R.rateMult ? numSamples : R.rateMult;
-		for (i = 0; i < lim; i++, j++) {
-			float r = ((float)(xi[j]));
-			float g = ((float)(xq[j]));
+		/* help auto vectorization */
+		const short *restrict xi_p = &xi[j];
+		const short *restrict xq_p = &xq[j];
+
+		for (i = 0; i < lim; i++) {
+			float r = ((float)(xi_p[i]));
+			short g = ((float)(xq_p[i]));
 			phasors[i] = r + g * I;
 		}
+
+		j += lim;
 		channels_mix_phasors(phasors, lim, R.rateMult);
 		numSamples -= lim;
 	}
