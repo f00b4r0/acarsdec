@@ -9,10 +9,14 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall")
 include(CMakeDependentOption)
 
 add_executable(acarsdec acars.c  acarsdec.c  label.c  msk.c iqfile.c output.c netout.c fileout.c lib.c statsd.c)
-execute_process(COMMAND git describe --tags --always --dirty OUTPUT_VARIABLE VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
-if(VERSION)
-add_compile_definitions(VERSION="${VERSION}")
-endif()
+add_custom_target(generate_version ALL
+    COMMAND ${CMAKE_COMMAND} -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/version.cmake
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/version.h
+)
+
+add_dependencies(acarsdec generate_version)
+target_compile_options(acarsdec PRIVATE -include "${CMAKE_CURRENT_BINARY_DIR}/version.h")
 
 find_package(PkgConfig)
 if(NOT PKG_CONFIG_FOUND)
