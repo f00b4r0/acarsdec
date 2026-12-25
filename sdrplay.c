@@ -286,7 +286,7 @@ int runSdrplaySample(void)
 	}
 
 	while (R.running)
-		sleep(2);
+		pause();
 
 	err = sdrplay_api_Uninit(device.dev);
 	if (err != sdrplay_api_Success) {
