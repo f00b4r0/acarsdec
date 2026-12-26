@@ -27,6 +27,14 @@
 #include <err.h>
 #include <stdalign.h>
 
+#if defined(__aarch64__) || defined(__arm__)
+ #include <arm_neon.h>
+ #if defined(__linux__)
+  #include <asm/hwcap.h>
+  #include <sys/auxv.h>
+ #endif
+#endif
+
 #include "acarsdec.h"
 #include "lib.h"
 #include "msk.h"
@@ -995,6 +1003,140 @@ static void mix_phasors_arbitrary(const float complex *restrict phasors, unsigne
 }
 
 /**
+ * Scalar Symmetric DDC FIR dot (may be auto-vectorized).
+ * @param HD filter coefficients
+ * @param hist_win mirrored history ring buffer (2 * N elements)
+ * @param N number of filter elements
+ * @return the FIR result
+ */
+static float complex fir_sym_scalar(const float *restrict HD, const float complex *restrict hist_win,
+				    const unsigned int N)
+{
+	const float *restrict hd = ASSUME_ALIGNED64(HD);
+	const unsigned int half_N = N / 2U;
+	float complex acc = 0.0F;
+
+	for (unsigned int j = 0; j < half_N; j++)	// vectorizable
+		acc += hd[j] * (hist_win[j] + hist_win[N - 1U - j]);
+
+	return acc;
+}
+
+#if defined(__aarch64__) || defined(__arm__)
+ #if defined(__arm__) && !defined(__aarch64__)
+// Allows compiling this specific function with NEON even when the rest of the
+// binary targets baseline armhf (ARMv6/ARMv7 without NEON).
+__attribute__((target("fpu=neon-vfpv4")))
+ #endif
+/**
+ * Portable NEON Symmetric FIR dot (works on both arm64 and 32-bit armhf).
+ * @param HD filter coefficients
+ * @param hist_win mirrored history ring buffer (2 * N elements)
+ * @param N number of filter elements
+ * @return the FIR result
+ */
+static float complex fir_sym_neon(const float *restrict HD, const float complex *restrict hist_win,
+				  const unsigned int N)
+{
+	const float *restrict hd = ASSUME_ALIGNED64(HD);
+	const float *restrict h = (const float *restrict)hist_win;
+	const unsigned int half_N = N / 2U;
+	unsigned int j = 0;
+
+	// Two independent accumulators break the FMA latency chain on ARM64
+	float32x4_t acc0 = vdupq_n_f32(0.0f);
+	float32x4_t acc1 = vdupq_n_f32(0.0f);
+
+	// Process 4 complex taps (8 floats) per iteration
+	for (; j + 4 <= half_N; j += 4) {
+		// Load 4 filter coefficients: [c0, c1, c2, c3]
+		float32x4_t c = vld1q_f32(&hd[j]);
+
+		// Duplicate coefficients to match interleaved [re, im]:
+		// c_lo = [c0, c0, c1, c1], c_hi = [c2, c2, c3, c3]
+		float32x4x2_t c_dup = vzipq_f32(c, c);
+
+		// Forward samples: [re0, im0, re1, im1] and [re2, im2, re3, im3]
+		float32x4_t fwd_lo = vld1q_f32(&h[2 * j]);
+		float32x4_t fwd_hi = vld1q_f32(&h[2 * j + 4]);
+
+		// Reverse samples from end of window
+		// Load [re_{N-4}, im_{N-4}, re_{N-3}, im_{N-3}] and swap pairs -> [re_{N-3}, im_{N-3}, re_{N-4}, im_{N-4}]
+		unsigned int rev = 2 * (N - j - 4);
+		float32x4_t tmp_hi = vld1q_f32(&h[rev]);
+		float32x4_t tmp_lo = vld1q_f32(&h[rev + 4]);
+		float32x4_t rev_hi = vextq_f32(tmp_hi, tmp_hi, 2);
+		float32x4_t rev_lo = vextq_f32(tmp_lo, tmp_lo, 2);
+
+		// Symmetric sum + Multiply-Accumulate
+		acc0 = vfmaq_f32(acc0, vaddq_f32(fwd_lo, rev_lo), c_dup.val[0]);
+		acc1 = vfmaq_f32(acc1, vaddq_f32(fwd_hi, rev_hi), c_dup.val[1]);
+	}
+
+	// Horizontal sum of vector accumulators into single [re, im] pair
+	acc0 = vaddq_f32(acc0, acc1);
+	float32x2_t sum = vadd_f32(vget_low_f32(acc0), vget_high_f32(acc0));
+
+	float re = vget_lane_f32(sum, 0);
+	float im = vget_lane_f32(sum, 1);
+
+	// Scalar cleanup for remaining taps (if half_N is not a multiple of 4)
+	for (; j < half_N; j++) {
+		float complex s = hist_win[j] + hist_win[N - 1U - j];
+		re += hd[j] * crealf(s);
+		im += hd[j] * cimagf(s);
+	}
+
+	return re + im * I;
+}
+
+/**
+ * Runtime CPU feature detection.
+ * Check if VFPv4 NEON features are available.
+ * @return true VFPv4 is available, false otherwise
+ */
+static inline bool cpu_has_neon_vfpv4(void)
+{
+ #if defined(__aarch64__)
+	return true;
+ #elif defined(__arm__)
+  #if defined(__ARM_NEON) && defined(__ARM_FEATURE_FMA)
+	return true;
+  #elif defined(__linux__) && defined(HWCAP_NEON) && defined(HWCAP_VFPv4)
+	unsigned long hwcap = getauxval(AT_HWCAP);
+	return (hwcap & (HWCAP_NEON | HWCAP_VFPv4)) == (HWCAP_NEON | HWCAP_VFPv4);
+  #else
+	return false;
+  #endif
+ #else
+	return false;
+ #endif
+}
+#endif	/* defined(__aarch64__) || defined(__arm__) */
+
+typedef float complex (*fir_sym_fn_t)(const float *restrict, const float complex *restrict, const unsigned int);
+
+/**
+ * FIR dot runtime implementation selector.
+ * @return function pointer to the selected FIR implementation
+ */
+static fir_sym_fn_t get_fir_sym_impl(void)
+{
+	static fir_sym_fn_t impl = NULL;
+	if (unlikely(!impl)) {
+#if defined(__aarch64__) || defined(__arm__)
+		bool hasneon = cpu_has_neon_vfpv4();
+		if (hasneon)
+			vprerr("DDC: enabling NEON FIR\n");
+		impl = hasneon ? fir_sym_neon : fir_sym_scalar;
+#else
+		impl = fir_sym_scalar;
+#endif
+	}
+	return impl;
+}
+
+/**
  * Digital-Down-Conversion for high sample rates.
  *
  * Apply a shared coarse Kaiser LPF to the input phasor stream (with the digital
@@ -1011,10 +1153,10 @@ static void ddc_process(const float complex *restrict phasors, const unsigned in
 {
 	static float complex *restrict rbuf = NULL;
 	static unsigned int rb_idx = 0;
+	const fir_sym_fn_t fir_sym = get_fir_sym_impl();
 	const unsigned int N = FIRst.coarse_len;
-	const unsigned int half_N = N / 2U;
 	float complex rotated;
-	unsigned int i, j;
+	unsigned int i;
 
 	if (unlikely(!len))
 		return;
@@ -1047,9 +1189,6 @@ static void ddc_process(const float complex *restrict phasors, const unsigned in
 			FIRst.coarse_hidx = 0;
 
 		if (++FIRst.coarse_dcount == FIRst.coarse_Df) {
-			const float complex *restrict hist_win = &COARSE_HIST[FIRst.coarse_hidx];
-			float complex acc = 0.0F;
-
 			FIRst.coarse_dcount = 0;
 
 			if (unlikely(rb_idx == ACARSDEC_REDUCED_BUF_LEN)) {
@@ -1064,8 +1203,7 @@ static void ddc_process(const float complex *restrict phasors, const unsigned in
 			/* Single contiguous, symmetrically folded FIR loop (requires N to be even).
 			 Because coarse_hidx was already incremented post-write, &COARSE_HIST[coarse_hidx]
 			 points directly to the oldest sample in the N-sample window. */
-			for (j = 0; j < half_N; j++)	// vectorizable
-				acc += COARSE_HD[j] * (hist_win[j] + hist_win[N - 1U - j]);
+			float complex acc = fir_sym(COARSE_HD, &COARSE_HIST[FIRst.coarse_hidx], N);
 
 			rbuf[rb_idx++] = acc;
 		}
