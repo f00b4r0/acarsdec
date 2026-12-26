@@ -310,6 +310,10 @@ static void sdrplayRXCallback(short *restrict xi,
 			      unsigned int reset,
 			      void *cbContext)
 {
+	const unsigned int rate_mult = R.rateMult;
+	float complex phasors[rate_mult] __attribute__((aligned(16)));
+	unsigned int i, j, lim;
+
 	(void)reset;
 	(void)cbContext;
 
@@ -325,25 +329,22 @@ static void sdrplayRXCallback(short *restrict xi,
 	}
 	nextSampleNum = params->firstSampleNum + numSamples;
 
-	float complex phasors[R.rateMult];
-	unsigned int i, j, lim;
-
 	j = 0;
 	while (numSamples) {
 		/* mult-sized chunks */
-		lim = numSamples < R.rateMult ? numSamples : R.rateMult;
+		lim = numSamples < rate_mult ? numSamples : rate_mult;
 		/* help auto vectorization */
 		const short *restrict xi_p = &xi[j];
 		const short *restrict xq_p = &xq[j];
 
 		for (i = 0; i < lim; i++) {
 			float r = ((float)(xi_p[i]));
-			short g = ((float)(xq_p[i]));
+			float g = ((float)(xq_p[i]));
 			phasors[i] = r + g * I;
 		}
 
 		j += lim;
-		channels_mix_phasors(phasors, lim, R.rateMult);
+		channels_mix_phasors(phasors, lim, rate_mult);
 		numSamples -= lim;
 	}
 }
