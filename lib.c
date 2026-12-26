@@ -1028,15 +1028,6 @@ static void ddc_process(const float complex *restrict phasors, const unsigned in
 	for (i = 0; i < len; i++) {
 		unsigned int idx;
 
-		if (rb_idx == ACARSDEC_REDUCED_BUF_LEN) {
-			// buffer full, pass to mixer
-			if (FIRst.coarse_mult)
-				mix_phasors_direct(rbuf, rb_idx, FIRst.coarse_mult);
-			else
-				mix_phasors_arbitrary(rbuf, rb_idx, FIRst.coarse_rr);
-			rb_idx = 0;
-		}
-
 		/* DDC rotation: translate the baseband from Fc towards span_center.
 		 The accumulator is advanced after the sample is rotated so the first
 		 sample is rotated by exactly 1 (no rotation). */
@@ -1060,6 +1051,15 @@ static void ddc_process(const float complex *restrict phasors, const unsigned in
 			float complex acc = 0.0F;
 
 			FIRst.coarse_dcount = 0;
+
+			if (unlikely(rb_idx == ACARSDEC_REDUCED_BUF_LEN)) {
+				// buffer full, pass to mixer
+				if (FIRst.coarse_mult)
+					mix_phasors_direct(rbuf, rb_idx, FIRst.coarse_mult);
+				else
+					mix_phasors_arbitrary(rbuf, rb_idx, FIRst.coarse_rr);
+				rb_idx = 0;
+			}
 
 			/* Single contiguous, symmetrically folded FIR loop (requires N to be even).
 			 Because coarse_hidx was already incremented post-write, &COARSE_HIST[coarse_hidx]
