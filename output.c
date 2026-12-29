@@ -50,8 +50,6 @@
 #define FMTBUFLEN 30000
 static char fmtbuf[FMTBUFLEN+1];
 
-#define IS_DOWNLINK_BLK(bid) ((bid) >= '0' && (bid) <= '9')
-
 #ifdef HAVE_LIBACARS
 #define LA_ACARS_REASM_TABLE_CLEANUP_INTERVAL 1000
 static la_reasm_ctx *reasm_ctx = NULL;

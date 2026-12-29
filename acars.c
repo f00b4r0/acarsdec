@@ -208,9 +208,11 @@ static void *blk_thread(void *arg)
 
 
 		if (R.statsd) {
+			const bool isuplink = !IS_DOWNLINK_BLK(blk->txt.d.bid);
 			char pfx[16];
 			statsd_metric_t metrics[] = {
 				{ .type = STATSD_UCOUNTER, .name = "decoder.msg.good", .value.u = 1 },
+				{ .type = STATSD_UCOUNTER, .name = "decoder.msg.up", .value.u = isuplink },
 				{ .type = STATSD_LGAUGE, .name = "decoder.msg.errs", .value.l = blk->err },
 				{ .type = STATSD_FGAUGE, .name = "decoder.msg.lvl", .value.f = blk->lvl },
 				{ .type = STATSD_FGAUGE, .name = "decoder.msg.nf", .value.f = blk->nf },
