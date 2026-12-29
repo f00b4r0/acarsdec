@@ -16,7 +16,7 @@ add_custom_target(generate_version ALL
 )
 
 add_dependencies(acarsdec generate_version)
-target_compile_options(acarsdec PRIVATE -include "${CMAKE_CURRENT_BINARY_DIR}/version.h")
+set_source_files_properties(acarsdec.c PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_CURRENT_BINARY_DIR}/version.h")
 
 find_package(PkgConfig)
 if(NOT PKG_CONFIG_FOUND)
